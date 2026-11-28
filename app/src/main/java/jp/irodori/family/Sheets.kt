@@ -63,18 +63,26 @@ sealed class Sheet {
     data object Viewer : Sheet()
     data class WishEd(val w: Wish, val isNew: Boolean) : Sheet()
     data class GoTab(val tab: String) : Sheet()
+    /** 不定期の習い事を、日にちをまとめて選んで入れる */
+    data object Lessons : Sheet()
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SheetHost(q: Q, sheet: Sheet, close: () -> Unit, open: (Sheet) -> Unit) {
-    val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(onDismissRequest = close, sheetState = state, containerColor = P.card) {
+    // 入力する画面(予定・習い事・ストック・やりたい・習い事まとめ入力)は、スワイプや外側のタップでは閉じない。
+    // 下にスワイプすると画面の下の方に小さく残り、上に引くと元に戻る。閉じるのは「やめる」「保存」などのボタンだけ
+    val editing = sheet is Sheet.Edit || sheet is Sheet.LessonEd || sheet is Sheet.StockEd || sheet is Sheet.WishEd || sheet is Sheet.Lessons
+    androidx.compose.runtime.key(editing) {
+    val state = rememberModalBottomSheetState(skipPartiallyExpanded = !editing,
+        confirmValueChange = { v -> !(editing && v == androidx.compose.material3.SheetValue.Hidden) })
+    ModalBottomSheet(onDismissRequest = { if (!editing) close() }, sheetState = state, containerColor = P.card) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(horizontal = 18.dp).padding(bottom = 28.dp)) {
             when (sheet) {
                 is Sheet.Day -> DaySheet(q, sheet.ds, open)
                 is Sheet.View -> EventView(q, sheet.id, close, open)
-                is Sheet.Edit -> EventEditor(q, sheet.ev, sheet.isNew, close)
+                is Sheet.Edit -> EventEditor(q, sheet.ev, sheet.isNew, close, open)
+                Sheet.Lessons -> ManyDaysCard(q, startOpen = true, onClose = close)
                 is Sheet.LessonEd -> LessonEditor(q, sheet.l, close)
                 is Sheet.StockEd -> StockEditor(q, sheet.s, close)
                 Sheet.Shop -> ShopSheet(q)
@@ -84,6 +92,7 @@ fun SheetHost(q: Q, sheet: Sheet, close: () -> Unit, open: (Sheet) -> Unit) {
                 is Sheet.GoDay -> {}
             }
         }
+    }
     }
 }
 
@@ -202,7 +211,7 @@ fun EventView(q: Q, id: String, close: () -> Unit, open: (Sheet) -> Unit) {
 /* ---------- 予定の追加・編集 ---------- */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun EventEditor(q: Q, ev: Event, isNew: Boolean, close: () -> Unit) {
+fun EventEditor(q: Q, ev: Event, isNew: Boolean, close: () -> Unit, open: (Sheet) -> Unit = {}) {
     val ctx = LocalContext.current
     var title by remember { mutableStateOf(ev.title) }
     var short by remember { mutableStateOf(ev.short) }
@@ -228,6 +237,7 @@ fun EventEditor(q: Q, ev: Event, isNew: Boolean, close: () -> Unit) {
     }
 
     Title(if (isNew) "予定を追加" else "予定を編集")
+    if (isNew) Btn("📅 習い事・部活を日にちをまとめて入れる", P.teal, Modifier.fillMaxWidth().padding(bottom = 8.dp)) { open(Sheet.Lessons) }
     val lessons = q.d.lessons.filter { !it.deleted }
     if (isNew && lessons.isNotEmpty()) {
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(P.tintO).padding(10.dp)) {
@@ -338,7 +348,7 @@ fun LessonEditor(q: Q, l0: Lesson?, close: () -> Unit) {
         }
         Btn("保存", P.rasp, Modifier.weight(2f)) {
             if (name.isBlank()) { err = "名前を入れてください"; return@Btn }
-            if (days.isEmpty()) { err = "曜日を選んでください"; return@Btn }
+            if (days.isEmpty() && auto) { err = "毎週自動で入れるときは曜日を選んでください（不定期なら「毎週自動で入れる」をオフ）"; return@Btn }
             if (who.isEmpty()) { err = "だれの習い事か選んでください（複数OK）"; return@Btn }
             val x = l.copy(name = name.trim(), short = short.trim(), member = who.first(), members = who.toList(), days = days.sorted(), start = start, end = end, location = loc.trim(), outdoor = outdoor, auto = auto, skipHoliday = hol, remind = rem.sorted(), sample = false)
             Repo.putLesson(x); Repo.syncSeries(x); close()

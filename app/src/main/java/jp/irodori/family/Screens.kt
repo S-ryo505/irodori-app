@@ -521,7 +521,7 @@ fun ImportScreen(q: Q, open: (Sheet) -> Unit) {
                     Box(Modifier.width(6.dp).height(44.dp).clip(RoundedCornerShape(4.dp)).background(hexColor(m?.color ?: "#999999"))); Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
                         T(l.name + if (l.sample) "（例）" else "", 15.sp, bold = true)
-                        T("${l.who().mapNotNull { q.member(it)?.name }.joinToString("・")}・毎週${l.days.joinToString("・") { DAY[it] }} ${l.start}–${l.end}" + if (l.location.isNotBlank()) "・${l.location}" else "", 12.sp, P.sub)
+                        T("${l.who().mapNotNull { q.member(it)?.name }.joinToString("・")}・${if (l.days.isEmpty()) "不定期" else "毎週" + l.days.joinToString("・") { DAY[it] }} ${l.start}–${l.end}" + if (l.location.isNotBlank()) "・${l.location}" else "", 12.sp, P.sub)
                         T((if (l.auto) "6週間先まで自動で入れる" else "手動で入れる") + if (l.skipHoliday) "・祝日は休み" else "", 12.sp, P.sub)
                     }
                     Column(horizontalAlignment = Alignment.End) {
@@ -625,9 +625,9 @@ private data class Plan(val id: String, val date: String, val name: String, val 
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ManyDaysCard(q: Q) {
+fun ManyDaysCard(q: Q, startOpen: Boolean = false, onClose: (() -> Unit)? = null) {
     val ctx = LocalContext.current
-    var opened by remember { mutableStateOf(false) }
+    var opened by remember { mutableStateOf(startOpen) }
     var name by remember { mutableStateOf("") }
     var cat by remember { mutableStateOf("lesson") }
     val who = remember { mutableStateListOf<String>() }
@@ -639,6 +639,21 @@ fun ManyDaysCard(q: Q) {
     val recent = remember { mutableStateListOf<String>() }
     var msg by remember { mutableStateOf("") }
     fun colorOf(ids: List<String>) = hexColor(ids.firstOrNull()?.let { q.member(it)?.color } ?: "#7DAA92")
+    /** 同じ名前の予定で一番新しいもの(前回の時間・場所・人を引き継ぐ) */
+    fun lastOf(n: String): Event? = q.d.events.filter { !it.deleted && it.title == n.trim() }.maxByOrNull { it.date + it.start }
+    fun pick(n: String) {
+        name = n
+        val l = q.d.lessons.firstOrNull { !it.deleted && it.name == n }
+        val last = lastOf(n)
+        if (last != null && !last.allDay && last.start.isNotBlank()) { dStart = last.start; dEnd = last.end.ifBlank { dEnd } } else if (l != null) { dStart = l.start; dEnd = l.end }
+        dLoc = last?.location?.ifBlank { null } ?: l?.location ?: dLoc
+        val w = last?.members?.ifEmpty { null } ?: l?.who()
+        if (w != null) { who.clear(); who.addAll(w) }
+        if (l != null) cat = "lesson" else if (last != null) cat = last.cat.takeIf { it == "club" || it == "lesson" } ?: cat
+    }
+    /** この習い事で前に使った場所(新しい順に5つ) */
+    fun placesOf(n: String): List<String> = q.d.events.filter { !it.deleted && it.title == n.trim() && it.location.isNotBlank() }
+        .sortedByDescending { it.date }.map { it.location }.distinct().take(5)
 
     CardBox {
         SecH("習い事・部活の日を手で入れる", "何種類でもまとめて")
@@ -655,11 +670,11 @@ fun ManyDaysCard(q: Q) {
             ls.forEach { l ->
                 val sel = name == l.name
                 Box(Modifier.clip(CircleShape).background(if (sel) colorOf(l.who()) else P.card2).clickable {
-                    name = l.name; who.clear(); who.addAll(l.who()); dStart = l.start; dEnd = l.end; dLoc = l.location; cat = "lesson"
+                    pick(l.name)
                 }.padding(horizontal = 12.dp, vertical = 6.dp)) { T(l.name, 13.sp, if (sel) onColor(colorOf(l.who())) else P.ink, true) }
             }
             recent.filter { r -> ls.none { it.name == r } }.forEach { r ->
-                Box(Modifier.clip(CircleShape).background(if (name == r) P.tintO else P.card2).clickable { name = r }.padding(horizontal = 12.dp, vertical = 6.dp)) { T(r, 13.sp, bold = true) }
+                Box(Modifier.clip(CircleShape).background(if (name == r) P.tintO else P.card2).clickable { pick(r) }.padding(horizontal = 12.dp, vertical = 6.dp)) { T(r, 13.sp, bold = true) }
             }
         }
         Field(name, { name = it }, "名前（例: バレー部、チアダンス、ピアノ）")
@@ -676,6 +691,7 @@ fun ManyDaysCard(q: Q) {
             PickBox("いつもの終了", dEnd, Modifier.weight(1f)) { pickTime(ctx, dEnd) { dEnd = it } }
         }
         Field(dLoc, { dLoc = it }, "いつもの場所")
+        PlaceChips(placesOf(name)) { dLoc = it }
         Row(verticalAlignment = Alignment.CenterVertically) {
             GhostBtn("‹") { month = month.minusMonths(1) }
             T("${month.year}年${month.monthValue}月", 15.sp, bold = true, modifier = Modifier.weight(1f), center = true)
@@ -731,16 +747,29 @@ fun ManyDaysCard(q: Q) {
                         Box(Modifier.clip(RoundedCornerShape(10.dp)).background(P.card).clickable { pickTime(ctx, p.end) { t -> plans[plans.indexOf(p)] = p.copy(end = t) } }.padding(horizontal = 10.dp, vertical = 6.dp)) { T(p.end.ifBlank { "終了" }, 13.sp, bold = true) }
                     }
                     Field(p.loc, { v -> val i = plans.indexOf(p); if (i >= 0) plans[i] = p.copy(loc = v) }, "場所")
+                    PlaceChips(placesOf(p.name)) { v -> val i = plans.indexOf(p); if (i >= 0) plans[i] = p.copy(loc = v) }
                 }
             }
         }
         Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            GhostBtn("閉じる", small = false) { opened = false }
+            GhostBtn("閉じる", small = false) { if (onClose != null) onClose() else opened = false }
             Btn("${plans.size}件をまとめて登録", P.rasp, Modifier.weight(1f), enabled = plans.isNotEmpty()) {
                 plans.forEach { p -> Repo.putEvent(Event(uid(), p.date, short = q.d.lessons.firstOrNull { !it.deleted && it.name == p.name }?.short ?: "", start = p.start, end = p.end, allDay = p.start.isBlank(), title = p.name, members = p.who, location = p.loc, cat = p.cat)) }
                 msg = "${plans.size}件を登録しました"; plans.clear()
             }
         }
         if (msg.endsWith("登録しました")) T("✓ " + msg, 13.sp, P.teal, true)
+    }
+}
+
+/** 前に使った場所の札。タップでその場所を入れる */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun PlaceChips(places: List<String>, onPick: (String) -> Unit) {
+    if (places.isEmpty()) return
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(bottom = 6.dp)) {
+        places.forEach { p ->
+            Box(Modifier.clip(CircleShape).background(P.tintT).clickable { onPick(p) }.padding(horizontal = 10.dp, vertical = 5.dp)) { T("📍$p", 12.sp, P.teal, true) }
+        }
     }
 }
