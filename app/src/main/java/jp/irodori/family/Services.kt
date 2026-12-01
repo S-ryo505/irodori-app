@@ -103,6 +103,7 @@ object Sync {
                     if (snap == null) return@addSnapshotListener
                     var changed = false
                     val remote = HashMap<String, Long>()
+                    val batch = ArrayList<Pair<String, String>>()
                     var mx = Repo.settings.value.syncCursor
                     for (dc in snap.documentChanges) {
                         val doc = dc.document
@@ -110,8 +111,9 @@ object Sync {
                         remote[doc.id] = ts; if (ts > mx) mx = ts
                         val kind = doc.getString("kind") ?: continue
                         val js = doc.getString("json") ?: continue
-                        if (Repo.applyRemote(kind, js)) changed = true
+                        batch += kind to js
                     }
+                    if (Repo.applyRemoteAll(batch)) changed = true
                     if (first) {
                         first = false; on = true
                         if (!snap.isEmpty) Repo.dropLocalSamples(remote.keys)
@@ -121,7 +123,8 @@ object Sync {
                         }
                         status.value = "つながっています"; changed = true
                     }
-                    if (!snap.metadata.isFromCache) Repo.setSettings(refreshWidgets = false) { it.copy(syncCursor = maxOf(it.syncCursor, mx), lastSync = System.currentTimeMillis()) }
+                    // 読んだ位置が進んだときだけ記録(自分の書き込みのたびに設定を保存しない)
+                    if (!snap.metadata.isFromCache && mx > Repo.settings.value.syncCursor) Repo.setSettings(refreshWidgets = false) { it.copy(syncCursor = mx) }
                     if (changed) Repo.saveData()
                 }
             } catch (e: Exception) {
@@ -143,15 +146,18 @@ object Sync {
             val since = (s.syncCursor - 10 * 60_000L).coerceAtLeast(0L)
             val snap = FirebaseFirestore.getInstance(app).collection("families").document(s.familyId).collection("items")
                 .whereGreaterThan("updatedAt", since).get(com.google.firebase.firestore.Source.SERVER).await()
-            var ch = false; var mx = s.syncCursor
+            var mx = s.syncCursor
+            val batch = ArrayList<Pair<String, String>>()
             for (d in snap.documents) {
                 val ts = d.getLong("updatedAt") ?: 0L; if (ts > mx) mx = ts
                 val k = d.getString("kind") ?: continue
                 val js = d.getString("json") ?: continue
-                if (Repo.applyRemote(k, js)) ch = true
+                batch += k to js
             }
+            val ch = Repo.applyRemoteAll(batch)
             if (ch) { Repo.flush(); Reminders.schedule(ctx) }
             Repo.setSettings(refreshWidgets = false) { it.copy(syncCursor = mx, lastSync = System.currentTimeMillis()) }
+            Repo.flushSettings()
             true
         } catch (e: Exception) { false }
     }

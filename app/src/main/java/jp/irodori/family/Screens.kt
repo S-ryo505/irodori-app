@@ -627,138 +627,195 @@ private data class Plan(val id: String, val date: String, val name: String, val 
 @Composable
 fun ManyDaysCard(q: Q, startOpen: Boolean = false, onClose: (() -> Unit)? = null) {
     val ctx = LocalContext.current
-    var opened by remember { mutableStateOf(startOpen) }
     var name by remember { mutableStateOf("") }
-    var cat by remember { mutableStateOf("lesson") }
+    var cat by remember { mutableStateOf("club") }
     val who = remember { mutableStateListOf<String>() }
-    var dStart by remember { mutableStateOf("10:00") }
-    var dEnd by remember { mutableStateOf("11:30") }
+    // 「いまの時間・場所」= 日をタップしたときに入る値(スタンプ)
+    var dStart by remember { mutableStateOf("15:00") }
+    var dEnd by remember { mutableStateOf("17:00") }
     var dLoc by remember { mutableStateOf("") }
     var month by remember { mutableStateOf(LocalDate.now().withDayOfMonth(1)) }
     val plans = remember { mutableStateListOf<Plan>() }
-    val recent = remember { mutableStateListOf<String>() }
+    var selId by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf("") }
+    var ok by remember { mutableStateOf("") }
+    var typing by remember { mutableStateOf(false) }
     fun colorOf(ids: List<String>) = hexColor(ids.firstOrNull()?.let { q.member(it)?.color } ?: "#7DAA92")
-    /** 同じ名前の予定で一番新しいもの(前回の時間・場所・人を引き継ぐ) */
-    fun lastOf(n: String): Event? = q.d.events.filter { !it.deleted && it.title == n.trim() }.maxByOrNull { it.date + it.start }
-    fun pick(n: String) {
-        name = n
-        val l = q.d.lessons.firstOrNull { !it.deleted && it.name == n }
-        val last = lastOf(n)
-        if (last != null && !last.allDay && last.start.isNotBlank()) { dStart = last.start; dEnd = last.end.ifBlank { dEnd } } else if (l != null) { dStart = l.start; dEnd = l.end }
-        dLoc = last?.location?.ifBlank { null } ?: l?.location ?: dLoc
-        val w = last?.members?.ifEmpty { null } ?: l?.who()
-        if (w != null) { who.clear(); who.addAll(w) }
-        if (l != null) cat = "lesson" else if (last != null) cat = last.cat.takeIf { it == "club" || it == "lesson" } ?: cat
+    val nm = name.trim()
+    val evs = q.d.events
+    // 同じ名前の予定(新しい順)。名前が変わったときだけ計算
+    val same = remember(evs, nm) { if (nm.isBlank()) emptyList() else evs.filter { !it.deleted && it.title == nm }.sortedByDescending { it.date + it.start } }
+    val sel = plans.firstOrNull { it.id == selId }
+
+    /** 習い事・部活の名前の候補: 登録した習い事 + 前に入れた部活・習い事の予定 */
+    val names = remember(evs, q.d.lessons) {
+        val o = LinkedHashSet<String>()
+        q.d.lessons.filter { !it.deleted }.forEach { o += it.name }
+        evs.asSequence().filter { !it.deleted && (it.cat == "club" || it.cat == "lesson") && it.title.isNotBlank() }
+            .sortedByDescending { it.date }.map { it.title }.distinct().take(10).forEach { o += it }
+        o.toList()
     }
-    /** この習い事で前に使った場所(新しい順に5つ) */
-    fun placesOf(n: String): List<String> = q.d.events.filter { !it.deleted && it.title == n.trim() && it.location.isNotBlank() }
-        .sortedByDescending { it.date }.map { it.location }.distinct().take(5)
+    /** この名前でよく使った時間(多い順に4つ) */
+    val times = remember(same) {
+        same.filter { !it.allDay && it.start.isNotBlank() }.groupingBy { it.start to it.end }.eachCount()
+            .entries.sortedByDescending { it.value }.map { it.key }.take(4)
+    }
+    val places = remember(same) { same.filter { it.location.isNotBlank() }.map { it.location }.distinct().take(6) }
+
+    fun pick(n: String) {
+        name = n; selId = ""; msg = ""; ok = ""
+        val l = q.d.lessons.firstOrNull { !it.deleted && it.name == n }
+        val last = evs.filter { !it.deleted && it.title == n }.maxByOrNull { it.date + it.start }
+        if (last != null) {
+            if (last.allDay || last.start.isBlank()) { dStart = ""; dEnd = "" } else { dStart = last.start; dEnd = last.end }
+            dLoc = last.location
+            if (last.members.isNotEmpty()) { who.clear(); who.addAll(last.members) }
+            cat = last.cat.takeIf { it == "club" || it == "lesson" } ?: cat
+        } else if (l != null) {
+            dStart = l.start; dEnd = l.end; dLoc = l.location; who.clear(); who.addAll(l.who()); cat = "lesson"
+        }
+    }
+    /** スタンプを変えたら、選んでいる日にも同じ値を入れる */
+    fun stamp(st: String? = null, en: String? = null, loc: String? = null) {
+        if (st != null) dStart = st
+        if (en != null) dEnd = en
+        if (loc != null) dLoc = loc
+        val i = plans.indexOfFirst { it.id == selId }
+        if (i >= 0) plans[i] = plans[i].copy(start = dStart, end = dEnd, loc = dLoc.trim())
+    }
 
     CardBox {
-        SecH("習い事・部活の日を手で入れる", "何種類でもまとめて")
-        if (!opened) {
-            T("部活・チア・ピアノなど、日によって時間や場所が違う予定をカレンダーでまとめて入れます。習い事を切り替えながら、続けて日を選べます。", 12.5.sp, P.sub)
-            if (msg.isNotBlank()) T("✓ " + msg, 13.sp, P.teal, true, Modifier.padding(top = 6.dp))
-            Btn("入力をはじめる", P.orange, Modifier.padding(top = 8.dp)) { opened = true; msg = "" }
-            return@CardBox
-        }
-        T("① 入れる習い事を選ぶ（または名前を入れる）\n② カレンダーの日をタップ（もう一度で外す）\n③ 別の習い事に切り替えて、また日をタップ\n④ 最後に「まとめて登録」", 12.5.sp, P.sub)
-        Spacer(Modifier.height(6.dp))
-        val ls = q.d.lessons.filter { !it.deleted }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(vertical = 4.dp)) {
-            ls.forEach { l ->
-                val sel = name == l.name
-                Box(Modifier.clip(CircleShape).background(if (sel) colorOf(l.who()) else P.card2).clickable {
-                    pick(l.name)
-                }.padding(horizontal = 12.dp, vertical = 6.dp)) { T(l.name, 13.sp, if (sel) onColor(colorOf(l.who())) else P.ink, true) }
+        SecH("部活・習い事をカレンダーでポチポチ", "お弁当と同じ入れ方")
+        T("① 名前を選ぶ → ② 日をタップ（その時の時間・場所で入る）→ ③ 違う日だけ時間・場所を変える → ④「まとめて登録」", 12.5.sp, P.sub)
+        Spacer(Modifier.height(8.dp))
+        // ① 名前
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(bottom = 6.dp)) {
+            names.forEach { n ->
+                val on = nm == n
+                Box(Modifier.clip(CircleShape).background(if (on) P.rasp else P.card2).clickable { pick(n); typing = false }.padding(horizontal = 12.dp, vertical = 7.dp)) { T(n, 13.sp, if (on) Color.White else P.ink, true) }
             }
-            recent.filter { r -> ls.none { it.name == r } }.forEach { r ->
-                Box(Modifier.clip(CircleShape).background(if (name == r) P.tintO else P.card2).clickable { pick(r) }.padding(horizontal = 12.dp, vertical = 6.dp)) { T(r, 13.sp, bold = true) }
-            }
+            Box(Modifier.clip(CircleShape).background(if (typing) P.tintO else P.card2).clickable { typing = !typing }.padding(horizontal = 12.dp, vertical = 7.dp)) { T("＋ 新しい名前", 13.sp, P.orange, true) }
         }
-        Field(name, { name = it }, "名前（例: バレー部、チアダンス、ピアノ）")
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(bottom = 6.dp)) {
-            listOf("lesson" to "習い事", "club" to "部活").forEach { (k, n) ->
-                Box(Modifier.clip(CircleShape).background(if (cat == k) P.tintR else P.card2).clickable { cat = k }.padding(horizontal = 12.dp, vertical = 6.dp)) { T(n, 13.sp, if (cat == k) P.rasp else P.ink, true) }
+        if (typing || names.isEmpty()) Field(name, { name = it; selId = "" }, "名前（例: 部活、チアダンス、ピアノ）")
+        if (nm.isNotBlank()) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 4.dp)) {
+                T("だれ", 12.sp, P.sub, true, Modifier.width(36.dp))
+                Box(Modifier.weight(1f)) { MemberChips(q, who.toSet(), { id -> if (id in who) who.remove(id) else who += id }) }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(bottom = 6.dp)) {
+                listOf("club" to "部活", "lesson" to "習い事").forEach { (k, n) ->
+                    Box(Modifier.clip(CircleShape).background(if (cat == k) P.tintR else P.card2).clickable { cat = k }.padding(horizontal = 12.dp, vertical = 5.dp)) { T(n, 12.sp, if (cat == k) P.rasp else P.ink, true) }
+                }
             }
         }
-        T("だれ（複数OK）", 12.sp, P.sub, true); Spacer(Modifier.height(4.dp))
-        MemberChips(q, who.toSet(), { id -> if (id in who) who.remove(id) else who += id })
-        Spacer(Modifier.height(6.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PickBox("いつもの開始", dStart, Modifier.weight(1f)) { pickTime(ctx, dStart) { dStart = it } }
-            PickBox("いつもの終了", dEnd, Modifier.weight(1f)) { pickTime(ctx, dEnd) { dEnd = it } }
-        }
-        Field(dLoc, { dLoc = it }, "いつもの場所")
-        PlaceChips(placesOf(name)) { dLoc = it }
+        // ② カレンダー
         Row(verticalAlignment = Alignment.CenterVertically) {
             GhostBtn("‹") { month = month.minusMonths(1) }
             T("${month.year}年${month.monthValue}月", 15.sp, bold = true, modifier = Modifier.weight(1f), center = true)
             GhostBtn("›") { month = month.plusMonths(1) }
         }
-        Row(Modifier.padding(top = 6.dp)) { DAY.forEach { T(it, 11.sp, P.sub, true, Modifier.weight(1f), center = true) } }
+        Row(Modifier.padding(top = 4.dp)) { DAY.forEach { T(it, 11.sp, P.sub, true, Modifier.weight(1f), center = true) } }
         val lead = dow(month); val n = month.lengthOfMonth(); val rows = (lead + n + 6) / 7
+        val doneDays = remember(same, month) { same.filter { it.date.startsWith(month.toString().take(7)) }.groupBy { it.date } }
+        val today = todayStr()
         for (r in 0 until rows) {
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                 for (c in 0 until 7) {
                     val idx = r * 7 + c - lead
                     if (idx < 0 || idx >= n) { Spacer(Modifier.weight(1f)); continue }
                     val ds = month.plusDays(idx.toLong()).toString()
                     val dayPlans = plans.filter { it.date == ds }
-                    val mine = dayPlans.any { it.name == name.trim() }
-                    Column(Modifier.weight(1f).fillMaxHeight().defaultMinSize(minHeight = 52.dp).clip(RoundedCornerShape(10.dp)).background(if (mine) P.tintO else P.card2)
-                        .border(if (ds == todayStr()) 2.dp else 0.dp, if (ds == todayStr()) P.rasp else Color.Transparent, RoundedCornerShape(10.dp))
+                    val mine = dayPlans.firstOrNull { it.name == nm }
+                    val done = doneDays[ds]
+                    val isSel = mine != null && mine.id == selId
+                    val bg = when { isSel -> P.tintO; mine != null -> P.tintR; else -> P.card2 }
+                    Column(Modifier.weight(1f).height(58.dp).clip(RoundedCornerShape(10.dp)).background(bg)
+                        .border(if (isSel) 2.dp else if (ds == today) 1.5.dp else 0.dp, if (isSel) P.orange else if (ds == today) P.rasp else Color.Transparent, RoundedCornerShape(10.dp))
                         .clickable {
-                            val nm = name.trim()
-                            if (nm.isBlank()) { msg = "先に習い事を選ぶか、名前を入れてください"; return@clickable }
+                            ok = ""
+                            if (nm.isBlank()) { msg = "先に上で名前を選んでください"; return@clickable }
                             msg = ""
-                            val ex = plans.firstOrNull { it.date == ds && it.name == nm }
-                            if (ex != null) plans.remove(ex) else {
-                                plans += Plan(uid(), ds, nm, who.toList(), dStart, dEnd, dLoc.trim(), cat)
-                                if (nm !in recent) recent += nm
+                            when {
+                                mine != null && mine.id == selId -> { plans.remove(mine); selId = "" }   // 2回目のタップで外す
+                                mine != null -> { selId = mine.id; dStart = mine.start; dEnd = mine.end; dLoc = mine.loc }
+                                done != null -> msg = "${mdShort(ds)}はもう登録してあります（直すときは予定の画面から）"
+                                else -> { val p = Plan(uid(), ds, nm, who.toList(), dStart, dEnd, dLoc.trim(), cat); plans += p; selId = p.id }
                             }
-                        }.padding(2.dp)) {
-                        T("${idx + 1}", 12.sp, dayCol(ds, P), true, Modifier.fillMaxWidth(), center = true)
-                        dayPlans.forEach { p ->
+                        }.padding(2.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        T("${idx + 1}", 12.sp, dayCol(ds, P), true)
+                        if (mine != null) {
+                            T(mine.start.ifBlank { "終日" }, 9.5.sp, P.rasp, true, maxLines = 1)
+                            if (mine.loc.isNotBlank()) T(mine.loc.take(4), 8.5.sp, P.sub, maxLines = 1)
+                        } else if (done != null) {
+                            T("✓" + done.first().start.ifBlank { "終日" }, 9.sp, P.teal, true, maxLines = 1)
+                        }
+                        dayPlans.filter { it.name != nm }.take(1).forEach { p ->
                             val col = colorOf(p.who)
-                            T(p.name.take(4), 8.5.sp, onColor(col), true, Modifier.fillMaxWidth().padding(top = 1.dp).clip(RoundedCornerShape(3.dp)).background(col).padding(horizontal = 1.dp), maxLines = 1)
+                            T(p.name.take(3), 8.sp, onColor(col), true, Modifier.fillMaxWidth().clip(RoundedCornerShape(3.dp)).background(col), maxLines = 1, center = true)
                         }
                     }
                 }
             }
         }
-        if (msg.isNotBlank() && !msg.endsWith("登録しました")) T(msg, 13.sp, P.rasp, true, Modifier.padding(top = 4.dp))
+        if (msg.isNotBlank()) T(msg, 13.sp, P.rasp, true, Modifier.padding(top = 4.dp))
+        // ③ いまの時間・場所(タップで入る値)。日を選んでいる時はその日も一緒に変わる
+        if (nm.isNotBlank()) {
+            Column(Modifier.fillMaxWidth().padding(top = 8.dp).clip(RoundedCornerShape(14.dp)).background(if (sel != null) P.tintO else P.card2).padding(10.dp)) {
+                if (sel != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        T("✏️ ${md(sel.date)} を変更中", 13.sp, P.orange, true, Modifier.weight(1f))
+                        Box(Modifier.clip(CircleShape).background(P.card).clickable { plans.remove(sel); selId = "" }.padding(horizontal = 10.dp, vertical = 5.dp)) { T("この日を外す", 12.sp, P.rasp, true) }
+                        Spacer(Modifier.width(6.dp))
+                        Box(Modifier.clip(CircleShape).background(P.card).clickable { selId = "" }.padding(horizontal = 10.dp, vertical = 5.dp)) { T("OK", 12.sp, P.teal, true) }
+                    }
+                    T("ここで変えた時間・場所は、このあとタップする日にも入ります", 11.sp, P.sub)
+                } else T("タップした日に入る時間・場所", 12.sp, P.sub, true)
+                Spacer(Modifier.height(6.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    times.forEach { (a, b) ->
+                        val on = dStart == a && dEnd == b
+                        Box(Modifier.clip(CircleShape).background(if (on) P.indigo else P.card).clickable { stamp(st = a, en = b) }.padding(horizontal = 10.dp, vertical = 6.dp)) { T("$a〜$b", 12.5.sp, if (on) Color.White else P.ink, true) }
+                    }
+                    val allDay = dStart.isBlank()
+                    Box(Modifier.clip(CircleShape).background(if (allDay) P.indigo else P.card).clickable { stamp(st = "", en = "") }.padding(horizontal = 10.dp, vertical = 6.dp)) { T("時間なし", 12.5.sp, if (allDay) Color.White else P.ink, true) }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
+                    PickBox("開始", dStart, Modifier.weight(1f)) { pickTime(ctx, dStart) { t -> stamp(st = t, en = if (dEnd.isBlank() || dEnd <= t) "%02d:%s".format(minOf(23, t.take(2).toInt() + 2), t.drop(3)) else dEnd) } }
+                    PickBox("終了", dEnd, Modifier.weight(1f)) { pickTime(ctx, dEnd.ifBlank { dStart }) { t -> stamp(en = t) } }
+                }
+                Field(dLoc, { stamp(loc = it) }, "場所")
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    places.forEach { pl ->
+                        val on = dLoc.trim() == pl
+                        Box(Modifier.clip(CircleShape).background(if (on) P.teal else P.tintT).clickable { stamp(loc = pl) }.padding(horizontal = 10.dp, vertical = 5.dp)) { T("📍$pl", 12.sp, if (on) Color.White else P.teal, true) }
+                    }
+                    if (dLoc.isNotBlank()) Box(Modifier.clip(CircleShape).background(P.card).clickable { stamp(loc = "") }.padding(horizontal = 10.dp, vertical = 5.dp)) { T("場所なし", 12.sp, P.sub, true) }
+                }
+            }
+        }
+        // ④ 一覧と登録
         if (plans.isNotEmpty()) {
             Spacer(Modifier.height(8.dp))
-            T("選んだ予定（${plans.size}件）— 時間・場所は1件ずつ変えられます", 12.sp, P.sub, true)
+            T("入れる予定（${plans.size}件）タップでその日を変更", 12.sp, P.sub, true)
             plans.sortedWith(compareBy({ it.date }, { it.start })).forEach { p ->
-                val col = colorOf(p.who)
-                Column(Modifier.fillMaxWidth().padding(vertical = 3.dp).clip(RoundedCornerShape(12.dp)).background(P.card2).padding(8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(10.dp).clip(CircleShape).background(col)); Spacer(Modifier.width(6.dp))
-                        T("${mdShort(p.date)}(${DAY[dowOf(p.date)]}) ${p.name}", 14.sp, bold = true, modifier = Modifier.weight(1f))
-                        T(p.who.mapNotNull { q.member(it)?.name?.take(1) }.joinToString(""), 12.sp, P.sub, true)
-                        T("×", 18.sp, P.rasp, true, Modifier.clickable { plans.remove(p) }.padding(horizontal = 8.dp))
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
-                        Box(Modifier.clip(RoundedCornerShape(10.dp)).background(P.card).clickable { pickTime(ctx, p.start) { t -> plans[plans.indexOf(p)] = p.copy(start = t) } }.padding(horizontal = 10.dp, vertical = 6.dp)) { T(p.start.ifBlank { "開始" }, 13.sp, bold = true) }
-                        T("〜", 13.sp, P.sub)
-                        Box(Modifier.clip(RoundedCornerShape(10.dp)).background(P.card).clickable { pickTime(ctx, p.end) { t -> plans[plans.indexOf(p)] = p.copy(end = t) } }.padding(horizontal = 10.dp, vertical = 6.dp)) { T(p.end.ifBlank { "終了" }, 13.sp, bold = true) }
-                    }
-                    Field(p.loc, { v -> val i = plans.indexOf(p); if (i >= 0) plans[i] = p.copy(loc = v) }, "場所")
-                    PlaceChips(placesOf(p.name)) { v -> val i = plans.indexOf(p); if (i >= 0) plans[i] = p.copy(loc = v) }
+                Row(Modifier.fillMaxWidth().padding(vertical = 2.dp).clip(RoundedCornerShape(10.dp)).background(if (p.id == selId) P.tintO else P.card2)
+                    .clickable { if (p.name != nm) pick(p.name); selId = p.id; dStart = p.start; dEnd = p.end; dLoc = p.loc; month = parseD(p.date).withDayOfMonth(1) }
+                    .padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(9.dp).clip(CircleShape).background(colorOf(p.who))); Spacer(Modifier.width(6.dp))
+                    T("${mdShort(p.date)}(${DAY[dowOf(p.date)]}) ${p.name}  ${if (p.start.isBlank()) "終日" else p.start + "〜" + p.end}${if (p.loc.isNotBlank()) "  📍" + p.loc else ""}", 12.5.sp, modifier = Modifier.weight(1f), maxLines = 1)
+                    T("×", 17.sp, P.rasp, true, Modifier.clickable { plans.remove(p); if (selId == p.id) selId = "" }.padding(horizontal = 6.dp))
                 }
             }
         }
         Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            GhostBtn("閉じる", small = false) { if (onClose != null) onClose() else opened = false }
-            Btn("${plans.size}件をまとめて登録", P.rasp, Modifier.weight(1f), enabled = plans.isNotEmpty()) {
-                plans.forEach { p -> Repo.putEvent(Event(uid(), p.date, short = q.d.lessons.firstOrNull { !it.deleted && it.name == p.name }?.short ?: "", start = p.start, end = p.end, allDay = p.start.isBlank(), title = p.name, members = p.who, location = p.loc, cat = p.cat)) }
-                msg = "${plans.size}件を登録しました"; plans.clear()
+            if (onClose != null) GhostBtn("閉じる", small = false) { onClose() }
+            Btn(if (plans.isEmpty()) "日をタップしてください" else "${plans.size}件をまとめて登録", P.rasp, Modifier.weight(1f), enabled = plans.isNotEmpty()) {
+                val list = plans.toList()
+                list.forEach { p -> Repo.putEvent(Event(uid(), p.date, short = q.d.lessons.firstOrNull { !it.deleted && it.name == p.name }?.short ?: "", start = p.start, end = if (p.start.isBlank()) "" else p.end, allDay = p.start.isBlank(), title = p.name, members = p.who, location = p.loc, cat = p.cat)) }
+                ok = "${list.size}件を登録しました"; plans.clear(); selId = ""; msg = ""
             }
         }
-        if (msg.endsWith("登録しました")) T("✓ " + msg, 13.sp, P.teal, true)
+        if (ok.isNotBlank()) T("✓ " + ok, 13.sp, P.teal, true, Modifier.padding(top = 4.dp))
     }
 }
 

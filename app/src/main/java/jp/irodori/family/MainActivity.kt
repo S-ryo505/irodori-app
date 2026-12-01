@@ -79,8 +79,16 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        Repo.appVisible = true
         Repo.ensureLessons()
         lifecycleScope.launch { Wx.refresh(this@MainActivity, false) }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        Repo.appVisible = false
+        Repo.flushSettings()
+        Widgets.refresh(this)
     }
 
     private fun handle(i: Intent?) {
@@ -107,7 +115,7 @@ fun App(act: MainActivity) {
     val s by Repo.settings.collectAsState()
     val w by Repo.weather.collectAsState()
     val pt by Repo.privateTodos.collectAsState()
-    val q = Q(d, s, w, pt)
+    val q = remember(d, s, w, pt) { Q(d, s, w, pt) }
     var tab by rememberSaveable { mutableStateOf(if (s.startView == "home") "home" else "cal") }
     var mode by rememberSaveable { mutableStateOf(if (s.startView in listOf("month", "week", "day")) s.startView else "month") }
     var cursor by rememberSaveable { mutableStateOf(initCursor(mode)) }

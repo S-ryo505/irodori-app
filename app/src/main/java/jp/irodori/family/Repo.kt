@@ -28,6 +28,7 @@ object Repo {
     val privateTodos = MutableStateFlow<List<Todo>>(emptyList())
     val wxError = MutableStateFlow("")
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile var appVisible = false
 
     fun q() = Q(data.value, settings.value, weather.value, privateTodos.value)
 
@@ -71,10 +72,18 @@ object Repo {
         synchronized(lock) { file("data.json").writeText(txt) }
     }
     fun setSettings(refreshWidgets: Boolean = true, f: (Settings) -> Settings) {
-        settings.value = f(settings.value)
+        val nv = f(settings.value)
+        if (nv == settings.value) return
+        settings.value = nv
+        // ファイル書き込みは裏で(画面を止めない)。続けて変わったら最後の1回だけ書く
+        setJob?.cancel()
+        setJob = scope.launch { delay(150); flushSettings() }
+        if (refreshWidgets) Widgets.refresh(ctx)
+    }
+    private var setJob: Job? = null
+    fun flushSettings() {
         val txt = json.encodeToString(Settings.serializer(), settings.value)
         synchronized(lock) { file("settings.json").writeText(txt) }
-        if (refreshWidgets) Widgets.refresh(ctx)
     }
     fun setWeather(w: Weather) {
         weather.value = w
@@ -163,13 +172,21 @@ object Repo {
     }
 
     // ---------- 共有(Firebase)との受け渡し ----------
-    fun applyRemote(kind: String, js: String): Boolean = runCatching {
+    /** まとめて反映(画面の更新は1回だけ) */
+    fun applyRemoteAll(items: List<Pair<String, String>>): Boolean {
+        if (items.isEmpty()) return false
+        var d = data.value; var ch = false
+        for ((k, js) in items) { val nd = mergeRemote(d, k, js); if (nd != null) { d = nd; ch = true } }
+        if (ch) data.value = d
+        return ch
+    }
+    fun applyRemote(kind: String, js: String): Boolean = mergeRemote(data.value, kind, js)?.let { data.value = it; true } ?: false
+    private fun mergeRemote(d: AppData, kind: String, js: String): AppData? = runCatching {
         fun <T> merge(list: List<T>, x: T, id: (T) -> String, ts: (T) -> Long): List<T>? {
             val cur = list.firstOrNull { id(it) == id(x) }
             return if (cur == null || ts(x) > ts(cur)) list.upsert(x, id) else null
         }
-        val d = data.value
-        val nd: AppData? = when (kind) {
+        when (kind) {
             "events" -> json.decodeFromString(Event.serializer(), js).let { x -> merge(d.events, x, { it.id }, { it.updatedAt })?.let { d.copy(events = it) } }
             "lessons" -> json.decodeFromString(Lesson.serializer(), js).let { x -> merge(d.lessons, x, { it.id }, { it.updatedAt })?.let { d.copy(lessons = it) } }
             "members" -> json.decodeFromString(Member.serializer(), js).let { x -> merge(d.members, x, { it.id }, { it.updatedAt })?.let { d.copy(members = it) } }
@@ -183,8 +200,7 @@ object Repo {
             "wishes" -> json.decodeFromString(Wish.serializer(), js).let { x -> merge(d.wishes, x, { it.id }, { it.updatedAt })?.let { d.copy(wishes = it) } }
             else -> null
         }
-        if (nd != null) { data.value = nd; true } else false
-    }.getOrDefault(false)
+    }.getOrNull()
 
     data class Ent(val kind: String, val id: String, val json: String, val ts: Long, val sample: Boolean)
     fun entities(): List<Ent> {

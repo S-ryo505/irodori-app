@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -70,29 +72,40 @@ sealed class Sheet {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SheetHost(q: Q, sheet: Sheet, close: () -> Unit, open: (Sheet) -> Unit) {
-    // 入力する画面(予定・習い事・ストック・やりたい・習い事まとめ入力)は、スワイプや外側のタップでは閉じない。
-    // 下にスワイプすると画面の下の方に小さく残り、上に引くと元に戻る。閉じるのは「やめる」「保存」などのボタンだけ
+    // 入力する画面(予定・習い事・ストック・やりたい・まとめ入力)は全画面で開く。
+    // スワイプ・外側タップ・戻るでは閉じない(入力が消えない／スクロールと引っぱり操作がぶつからない)。閉じるのは上の「✕ とじる」か各ボタンだけ
     val editing = sheet is Sheet.Edit || sheet is Sheet.LessonEd || sheet is Sheet.StockEd || sheet is Sheet.WishEd || sheet is Sheet.Lessons
-    androidx.compose.runtime.key(editing) {
-    val state = rememberModalBottomSheetState(skipPartiallyExpanded = !editing,
-        confirmValueChange = { v -> !(editing && v == androidx.compose.material3.SheetValue.Hidden) })
-    ModalBottomSheet(onDismissRequest = { if (!editing) close() }, sheetState = state, containerColor = P.card) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(horizontal = 18.dp).padding(bottom = 28.dp)) {
-            when (sheet) {
-                is Sheet.Day -> DaySheet(q, sheet.ds, open)
-                is Sheet.View -> EventView(q, sheet.id, close, open)
-                is Sheet.Edit -> EventEditor(q, sheet.ev, sheet.isNew, close, open)
-                Sheet.Lessons -> ManyDaysCard(q, startOpen = true, onClose = close)
-                is Sheet.LessonEd -> LessonEditor(q, sheet.l, close)
-                is Sheet.StockEd -> StockEditor(q, sheet.s, close)
-                Sheet.Shop -> ShopSheet(q)
-                Sheet.Viewer -> ViewerSheet(q, close)
-                is Sheet.WishEd -> WishEditor(q, sheet.w, sheet.isNew, close)
-                is Sheet.GoTab -> {}
-                is Sheet.GoDay -> {}
-            }
+    val body: @Composable () -> Unit = {
+        when (sheet) {
+            is Sheet.Day -> DaySheet(q, sheet.ds, open)
+            is Sheet.View -> EventView(q, sheet.id, close, open)
+            is Sheet.Edit -> EventEditor(q, sheet.ev, sheet.isNew, close, open)
+            Sheet.Lessons -> ManyDaysCard(q, startOpen = true, onClose = close)
+            is Sheet.LessonEd -> LessonEditor(q, sheet.l, close)
+            is Sheet.StockEd -> StockEditor(q, sheet.s, close)
+            Sheet.Shop -> ShopSheet(q)
+            Sheet.Viewer -> ViewerSheet(q, close)
+            is Sheet.WishEd -> WishEditor(q, sheet.w, sheet.isNew, close)
+            is Sheet.GoTab -> {}
+            is Sheet.GoDay -> {}
         }
     }
+    if (editing) {
+        Dialog(onDismissRequest = {}, properties = androidx.compose.ui.window.DialogProperties(
+            usePlatformDefaultWidth = false, dismissOnBackPress = false, dismissOnClickOutside = false, decorFitsSystemWindows = false)) {
+            Column(Modifier.fillMaxSize().background(P.card).systemBarsPadding().imePadding()) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Spacer(Modifier.weight(1f))
+                    Box(Modifier.clip(CircleShape).background(P.card2).clickable(onClick = close).padding(horizontal = 14.dp, vertical = 8.dp)) { T("✕ とじる", 13.sp, P.sub, true) }
+                }
+                Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 18.dp).padding(bottom = 28.dp)) { body() }
+            }
+        }
+    } else {
+        val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(onDismissRequest = close, sheetState = state, containerColor = P.card) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp).padding(bottom = 28.dp)) { body() }
+        }
     }
 }
 

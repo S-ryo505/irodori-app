@@ -57,7 +57,7 @@ object Widgets {
     /** データが変わったら少し待ってから全ウィジェットを描き直す */
     fun refresh(ctx: Context) {
         job?.cancel()
-        job = Repo.scope.launch { delay(400); refreshNow(ctx) }
+        job = Repo.scope.launch { delay(if (Repo.appVisible) 2500 else 400); refreshNow(ctx) }
     }
     suspend fun refreshNow(ctx: Context) {
         runCatching { MonthWidget().updateAll(ctx) }
