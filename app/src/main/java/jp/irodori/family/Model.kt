@@ -47,6 +47,8 @@ data class Event(
     val updatedAt: Long = 0,
     val deleted: Boolean = false,
     val autoRemoved: Boolean = false,
+    /** みまもり: この予定の前後1時間は、参加する子のスマホが1分ごとに位置を記録 */
+    val watch: Boolean = false,
 )
 
 @Serializable
@@ -266,6 +268,12 @@ data class Settings(
     val bentoBg: String = "",
     /** マークのルール(言葉→絵)。この端末だけ */
     val marks: List<MarkRule> = DEFAULT_MARKS,
+    /** みまもり: この端末の持ち主(メンバーID)と、位置を共有するか */
+    val locOwner: String = "",
+    val locOn: Boolean = false,
+    /** みまもりの地図: 航空写真にするか / 地図に出さない人 */
+    val mapAerial: Boolean = false,
+    val mapHidden: List<String> = emptyList(),
 )
 
 @Serializable

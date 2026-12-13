@@ -277,6 +277,8 @@ fun SettingsScreen(q: Q) {
             T("天気データ: Open-Meteo（無料・キー不要）。アドバイスは降水確率・風速・気温によるルール判定です。", 12.sp, P.sub)
         }
 
+        MimamoriSettings(q)
+
         FoldCard("家族で共有（Firebase）", syncStatus, startOpen = !syncStatus.startsWith("つながって")) {
             var cfg by remember(q.s.fbConfig) { mutableStateOf(q.s.fbConfig) }
             var fam by remember(q.s.familyId) { mutableStateOf(q.s.familyId) }
@@ -300,15 +302,8 @@ fun SettingsScreen(q: Q) {
 5. 歯車 → プロジェクトの設定 →「アプリを追加」→ Android → パッケージ名に jp.irodori.family → 登録 → google-services.json をダウンロード（その後の手順は「次へ」で飛ばしてOK）
 6. そのファイルをスマホに送り、上の「google-services.json をファイルから読む」で選ぶ →「家族IDを新しく作る」→「接続する」
 7. 家族のスマホでも同じファイルと同じ家族IDで「接続する」（家族IDはLINEなどで送る）""", 12.5.sp)
-            T("""rules_version = '2';
-service cloud.firestore {
-  match /databases/{database}/documents {
-    match /families/{familyId}/items/{itemId} {
-      allow read, write: if request.auth != null;
-    }
-  }
-}""", 11.5.sp, P.ink, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp).clip(RoundedCornerShape(10.dp)).background(P.card2).clickable {
-                copy(ctx, "rules_version = '2';\nservice cloud.firestore {\n  match /databases/{database}/documents {\n    match /families/{familyId}/items/{itemId} {\n      allow read, write: if request.auth != null;\n    }\n  }\n}"); msg = "ルールをコピーしました"
+            T(RULES, 11.5.sp, P.ink, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp).clip(RoundedCornerShape(10.dp)).background(P.card2).clickable {
+                copy(ctx, RULES); msg = "ルールをコピーしました"
             }.padding(10.dp))
             T("（タップでコピー）家族IDを知っている人は読み書きできます。家族IDは長いランダム文字のまま使い、家族以外に教えないでください。Web版いろどりと同じFirebase・同じ家族IDなら、Web版とも共有できます。", 12.sp, P.sub)
         }

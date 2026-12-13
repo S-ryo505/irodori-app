@@ -67,6 +67,8 @@ sealed class Sheet {
     data class GoTab(val tab: String) : Sheet()
     /** 不定期の習い事を、日にちをまとめて選んで入れる */
     data object Lessons : Sheet()
+    /** みまもりの地図を開く(予定の時間帯で絞り込み) */
+    data class GoMap(val f: MapFocus?) : Sheet()
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -88,6 +90,7 @@ fun SheetHost(q: Q, sheet: Sheet, close: () -> Unit, open: (Sheet) -> Unit) {
             is Sheet.WishEd -> WishEditor(q, sheet.w, sheet.isNew, close)
             is Sheet.GoTab -> {}
             is Sheet.GoDay -> {}
+            is Sheet.GoMap -> {}
         }
     }
     if (editing) {
@@ -187,6 +190,13 @@ fun EventView(q: Q, id: String, close: () -> Unit, open: (Sheet) -> Unit) {
         if (isOutdoor(e)) Pill("屋外", P.tintO, P.orange)
         if (e.seriesId.isNotBlank()) Pill("くり返し", P.tintI, P.indigo)
         e.remind.sorted().forEach { Pill("🔔" + remindLabel(it), P.tintO, P.orange) }
+        if (e.watch) Pill("📍見守り", P.tintT, P.teal)
+    }
+    if (e.date <= todayStr() && q.s.familyId.isNotBlank()) {
+        val r = Mimamori.range(e)
+        GhostBtn("🗺️ 地図で見る（この予定の前後1時間のルート）", Modifier.padding(bottom = 6.dp)) {
+            open(Sheet.GoMap(MapFocus(e.date, r?.first, r?.last, e.members, e.title + " " + q.timeTxt(e))))
+        }
     }
     q.advice(e).forEach { AdviceLine(it, 0.dp) }
     if (e.memo.isNotBlank()) T(e.memo, 14.sp, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp).clip(RoundedCornerShape(14.dp)).background(P.card2).padding(12.dp))
@@ -242,6 +252,7 @@ fun EventEditor(q: Q, ev: Event, isNew: Boolean, close: () -> Unit, open: (Sheet
     var rep by remember { mutableStateOf(0) }
     val rem = remember { mutableStateListOf<Int>().apply { addAll(ev.remind) } }
     var icon by remember { mutableStateOf(ev.icon) }
+    var watch by remember { mutableStateOf(ev.watch) }
     var showIcons by remember { mutableStateOf(false) }
     var until by remember { mutableStateOf(plusDays(ev.date, 56)) }
     var err by remember { mutableStateOf("") }
@@ -280,6 +291,8 @@ fun EventEditor(q: Q, ev: Event, isNew: Boolean, close: () -> Unit, open: (Sheet
     } else PickBox("終了日（何日か続くとき）", if (endDate.isBlank()) "" else md(endDate)) { pickDate(ctx, endDate.ifBlank { date }) { endDate = it } }
     // 場所・種類・屋外・メモ・写真・略称の入力欄は、家族の希望でなくした(取り込み・編集前の値はそのまま残る)
     RemindChips(rem)
+    Toggle("📍 見守り（前後1時間は1分ごとに位置を記録）", watch) { watch = it }
+    if (watch) T("参加する子のスマホで「みまもり」がオンのときに記録します（だれも選ばないと家族みんな）", 11.5.sp, P.sub, modifier = Modifier.padding(bottom = 6.dp))
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 6.dp)) {
         T("カレンダーのマーク", 12.sp, P.sub, true, Modifier.weight(1f))
         T(icon.ifBlank { q.iconOf(ev.copy(title = title, icon = "")).ifBlank { "なし" } + "（自動）" }, 16.sp)
@@ -301,7 +314,7 @@ fun EventEditor(q: Q, ev: Event, isNew: Boolean, close: () -> Unit, open: (Sheet
             val ad = allDay || start.isBlank()
             val base = ev.copy(title = title.trim(), date = date, allDay = ad, start = if (ad) "" else start, end = if (ad) "" else end,
                 endDate = if (ad && endDate > date) endDate else "", location = loc.trim(), cat = cat, outdoor = outdoor, memo = memo.trim(),
-                members = mem.toList(), images = imgs.toList(), remind = rem.sorted(), icon = icon, short = short.trim(), edited = ev.seriesId.isNotBlank() || ev.edited)
+                members = mem.toList(), images = imgs.toList(), remind = rem.sorted(), icon = icon, watch = watch, short = short.trim(), edited = ev.seriesId.isNotBlank() || ev.edited)
             if (isNew && rep > 0) {
                 val sid = uid(); var d = date; var n = 0
                 while (d <= until && n < 60) { Repo.putEvent(base.copy(id = uid(), date = d, seriesId = sid, edited = false)); d = plusDays(d, rep.toLong()); n++ }

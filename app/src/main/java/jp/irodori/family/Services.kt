@@ -74,7 +74,7 @@ object Sync {
     private var startedKey = ""
 
     /** Firebase の準備(同じ設定なら使い回す) */
-    private fun ensureApp(ctx: Context, opts: FirebaseOptions): FirebaseApp {
+    fun ensureApp(ctx: Context, opts: FirebaseOptions): FirebaseApp {
         var app = FirebaseApp.getApps(ctx).firstOrNull { it.name == "irodori" }
         if (app != null && (app.options.apiKey != opts.apiKey || app.options.projectId != opts.projectId)) { app.delete(); app = null }
         return app ?: FirebaseApp.initializeApp(ctx, opts, "irodori")
@@ -366,6 +366,7 @@ class BootReceiver : BroadcastReceiver() {
         Repo.init(ctx)
         Notifier.schedule(ctx)
         Reminders.schedule(ctx)
+        Mimamori.ensure(ctx)
     }
 }
 

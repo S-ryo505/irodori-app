@@ -8,6 +8,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -58,6 +59,8 @@ class MainActivity : ComponentActivity() {
     val speakReq = MutableStateFlow<String?>(null)
     /** ほかのアプリの「共有」から届いたURL・文章・画像 */
     val shareReq = MutableStateFlow<Wish?>(null)
+    /** 通知などから開くタブ */
+    val tabReq = MutableStateFlow<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -67,6 +70,7 @@ class MainActivity : ComponentActivity() {
         Notifier.channel(this)
         Notifier.schedule(this)
         Reminders.schedule(this)
+        Mimamori.ensure(this)
         enableEdgeToEdge()
         handle(intent)
         setContent { IrodoriTheme { App(this) } }
@@ -93,6 +97,7 @@ class MainActivity : ComponentActivity() {
 
     private fun handle(i: Intent?) {
         i?.getStringExtra("speak")?.let { speakReq.value = it }
+        i?.getStringExtra("tab")?.let { tabReq.value = it }
         if (i?.action == Intent.ACTION_SEND) {
             val text = i.getStringExtra(Intent.EXTRA_TEXT) ?: ""
             val subject = i.getStringExtra(Intent.EXTRA_SUBJECT) ?: ""
@@ -120,6 +125,9 @@ fun App(act: MainActivity) {
     var mode by rememberSaveable { mutableStateOf(if (s.startView in listOf("month", "week", "day")) s.startView else "month") }
     var cursor by rememberSaveable { mutableStateOf(initCursor(mode)) }
     var sheet by remember { mutableStateOf<Sheet?>(null) }
+    var mapFocus by remember { mutableStateOf<MapFocus?>(null) }
+    val tabReq by act.tabReq.collectAsState()
+    LaunchedEffect(tabReq) { tabReq?.let { tab = it; act.tabReq.value = null } }
     val speakReq by act.speakReq.collectAsState()
     val shareReq by act.shareReq.collectAsState()
     LaunchedEffect(shareReq) { shareReq?.let { tab = "wish"; sheet = Sheet.WishEd(it, true); act.shareReq.value = null } }
@@ -129,7 +137,8 @@ fun App(act: MainActivity) {
     }
     val open: (Sheet) -> Unit = { sh ->
         if (sh is Sheet.GoDay) { cursor = sh.ds; mode = "day"; tab = "cal"; sheet = null }
-        else if (sh is Sheet.GoTab) { tab = sh.tab; sheet = null } else sheet = sh
+        else if (sh is Sheet.GoTab) { tab = sh.tab; sheet = null }
+        else if (sh is Sheet.GoMap) { mapFocus = sh.f; tab = "map"; sheet = null } else sheet = sh
     }
 
     Scaffold(
@@ -147,9 +156,13 @@ fun App(act: MainActivity) {
                     androidx.compose.foundation.Image(painterResource(R.drawable.logo), null, Modifier.size(30.dp))
                     Spacer(Modifier.width(6.dp))
                     T("カゾスケ", 19.sp, bold = true); Spacer(Modifier.width(8.dp))
-                    T(mapOf("home" to "ホーム", "wish" to "やりたい", "imp" to "とりこみ", "list" to "リスト", "set" to "設定")[tab] ?: "", 13.sp, P.sub)
+                    T(mapOf("home" to "ホーム", "wish" to "やりたい", "imp" to "とりこみ", "list" to "リスト", "set" to "設定", "map" to "みまもり")[tab] ?: "", 13.sp, P.sub)
                 }
                 Spacer(Modifier.weight(1f))
+                // みまもり(地図)はどのタブからも開ける
+                Box(Modifier.clip(CircleShape).background(if (tab == "map") P.tintT else P.card).clickable { mapFocus = null; tab = if (tab == "map") "home" else "map" }
+                    .padding(horizontal = 10.dp, vertical = 7.dp)) { T("📍みまもり", 12.sp, if (tab == "map") P.teal else P.ink, true) }
+                Spacer(Modifier.width(6.dp))
                 val v = q.member(q.viewer)
                 Row(Modifier.clip(CircleShape).background(P.card).clickable { sheet = Sheet.Viewer }.padding(start = 4.dp, end = 12.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (v != null) { Avatar(v, 28.dp); Spacer(Modifier.width(6.dp)); T(v.name, 13.sp, bold = true) }
@@ -171,14 +184,21 @@ fun App(act: MainActivity) {
                 containerColor = P.orange, contentColor = Color.White, shape = CircleShape) { Icon(Icons.Filled.Add, "予定を追加") }
         },
     ) { pad ->
-        Box(Modifier.padding(pad).fillMaxSize()) {
+        Column(Modifier.padding(pad).fillMaxSize()) {
+            // この端末が位置を共有している間は、いつも見えるところに出す
+            if (s.locOn && s.locOwner.isNotBlank()) Row(Modifier.fillMaxWidth().background(P.tintT).padding(horizontal = 12.dp, vertical = 3.dp)) {
+                T("📍 みまもり中：${q.member(s.locOwner)?.name ?: ""}の位置を家族に共有しています", 11.5.sp, P.teal, true)
+            }
+            Box(Modifier.weight(1f).fillMaxWidth()) {
             when (tab) {
                 "cal" -> CalendarScreen(q, mode, { mode = it }, cursor, { cursor = it }, open)
                 "home" -> TodayScreen(q, open)
                 "imp" -> ImportScreen(q, open)
                 "list" -> ListScreen(q, open)
                 "wish" -> WishScreen(q, open)
+                "map" -> MimamoriScreen(q, mapFocus) { mapFocus = null }
                 else -> SettingsScreen(q)
+            }
             }
         }
     }
