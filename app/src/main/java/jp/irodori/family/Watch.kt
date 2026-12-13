@@ -53,7 +53,7 @@ import java.time.ZoneId
  *   古い記録の削除 24回 → 1人 約600回/日
  */
 data class LocPt(val la: Double, val lo: Double, val ac: Float, val t: Long)
-data class LocLatest(val m: String, val la: Double, val lo: Double, val ac: Float, val at: Long, val bat: Int, val mode: String)
+data class LocLatest(val m: String, val la: Double, val lo: Double, val ac: Float, val at: Long, val bat: Int, val mode: String, val until: Long = 0)
 
 object Mimamori {
     const val NORMAL_MS = 30 * 60_000L
@@ -119,7 +119,7 @@ object Mimamori {
     }.getOrDefault(-1)
 
     /** 1点を送る(電波がないときは Firestore が端末にためて、つながったら自動で送る) */
-    suspend fun send(ctx: Context, m: String, la: Double, lo: Double, ac: Float, t: Long, mode: String): Boolean {
+    suspend fun send(ctx: Context, m: String, la: Double, lo: Double, ac: Float, t: Long, mode: String, until: Long = 0): Boolean {
         val f = fam(ctx) ?: return false
         val dt = LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(t), zone)
         val day = dt.toLocalDate().toString(); val h = "%02d".format(dt.hour)
@@ -127,26 +127,72 @@ object Mimamori {
         f.collection("locpts").document("${m}_${day}_$h")
             .set(mapOf("m" to m, "key" to "${m}_$day", "d" to day, "h" to h, "pts" to FieldValue.arrayUnion(pt)), SetOptions.merge())
         f.collection("loclatest").document(m)
-            .set(mapOf("la" to la, "lo" to lo, "ac" to ac.toDouble(), "at" to t, "bat" to battery(ctx), "mode" to mode))
+            .set(mapOf("la" to la, "lo" to lo, "ac" to ac.toDouble(), "at" to t, "bat" to battery(ctx), "mode" to mode, "until" to until))
         return true
     }
 
-    /** 31日より前の記録を1日分ずつ消す(1日1回) */
-    suspend fun cleanup(ctx: Context, m: String) {
+    /** 記録を残す日数(家族で共有。設定 → みまもり で変えられる) */
+    fun keepDays(): Int = Repo.data.value.fprefs.firstOrNull { !it.deleted }?.locKeep?.takeIf { it > 0 } ?: KEEP_DAYS.toInt()
+
+    /**
+     * 残す日数より古い記録を消す。記録している端末が1日1回自動で、または設定のボタンで。
+     * 日付で探して消すので、スマホの電源が切れていた日の分も次の回にまとめて消える。消した件数を返す(-1=失敗)
+     */
+    suspend fun cleanup(ctx: Context, force: Boolean = false): Int {
         val p = ctx.getSharedPreferences("mimamori", Context.MODE_PRIVATE)
         val today = todayStr()
-        if (p.getString("cleaned", "") == today) return
-        val f = fam(ctx) ?: return
-        val old = plusDays(today, -KEEP_DAYS)
-        for (h in 0..23) f.collection("locpts").document("${m}_${old}_${"%02d".format(h)}").delete()
+        if (!force && p.getString("cleaned", "") == today) return 0
+        val f = fam(ctx) ?: return -1
+        val cut = plusDays(today, -keepDays().toLong())
+        var n = 0
+        val ok = runCatching {
+            while (true) {
+                val snap = f.collection("locpts").whereLessThan("d", cut).limit(300).get().await()
+                if (snap.isEmpty) break
+                val b = f.firestore.batch()
+                snap.documents.forEach { b.delete(it.reference) }
+                b.commit().await()
+                n += snap.size()
+                if (snap.size() < 300) break
+            }
+        }.isSuccess
+        if (!ok) return -1
         p.edit().putString("cleaned", today).apply()
+        return n
+    }
+
+    /** 今までの記録を全部消す(最新位置も)。設定のボタンから */
+    suspend fun deleteAll(ctx: Context): Int {
+        val f = fam(ctx) ?: return -1
+        var n = 0
+        return runCatching {
+            for (c in listOf("locpts", "loclatest")) while (true) {
+                val snap = f.collection(c).limit(300).get().await()
+                if (snap.isEmpty) break
+                val b = f.firestore.batch()
+                snap.documents.forEach { b.delete(it.reference) }
+                b.commit().await()
+                n += snap.size()
+                if (snap.size() < 300) break
+            }
+            n
+        }.getOrDefault(-1)
     }
 
     /** 「今すぐ更新」を頼む(親のスマホから) */
     suspend fun request(ctx: Context, ids: List<String>): Boolean {
         val f = fam(ctx) ?: return false
         val now = System.currentTimeMillis()
-        ids.forEach { f.collection("locreq").document(it).set(mapOf("at" to now)) }
+        ids.forEach { f.collection("locreq").document(it).set(mapOf("at" to now), SetOptions.merge()) }
+        return true
+    }
+
+    /** 「今から○時間 見守る」を頼む(hours=0 で止める)。子のスマホは受け取った瞬間から1分ごとになる */
+    suspend fun requestWatch(ctx: Context, ids: List<String>, hours: Int): Boolean {
+        val f = fam(ctx) ?: return false
+        val now = System.currentTimeMillis()
+        val until = if (hours > 0) now + hours * 3_600_000L else 0L
+        ids.forEach { f.collection("locreq").document(it).set(mapOf("at" to now, "until" to until), SetOptions.merge()) }
         return true
     }
 
@@ -175,7 +221,7 @@ object Mimamori {
             if (snap == null) return@addSnapshotListener
             onData(snap.documents.mapNotNull { d ->
                 LocLatest(d.id, d.getDouble("la") ?: return@mapNotNull null, d.getDouble("lo") ?: return@mapNotNull null,
-                    (d.getDouble("ac") ?: 0.0).toFloat(), d.getLong("at") ?: 0L, (d.getLong("bat") ?: -1L).toInt(), d.getString("mode") ?: "")
+                    (d.getDouble("ac") ?: 0.0).toFloat(), d.getLong("at") ?: 0L, (d.getLong("bat") ?: -1L).toInt(), d.getString("mode") ?: "", d.getLong("until") ?: 0L)
             })
         }
     }
@@ -217,11 +263,15 @@ class LocService : android.app.Service() {
             // ふだんは30分に1回だけ送る(余分な書き込みをしない)
             if (!w && l.time - lastSent < Mimamori.NORMAL_MS - 2 * 60_000L) return
             lastSent = l.time
-            scope.launch { Mimamori.send(this@LocService, owner, l.latitude, l.longitude, l.accuracy, l.time, if (w) "watch" else "normal") }
+            scope.launch { Mimamori.send(this@LocService, owner, l.latitude, l.longitude, l.accuracy, l.time, if (w) "watch" else "normal", manualUntil()) }
         }
     }
 
     override fun onBind(intent: Intent?): android.os.IBinder? = null
+
+    private val prefs by lazy { getSharedPreferences("mimamori", MODE_PRIVATE) }
+    /** 家族から「今から○時間」を頼まれているときの終わりの時刻(0=頼まれていない) */
+    private fun manualUntil(): Long = prefs.getLong("watchUntil", 0L).takeIf { it > System.currentTimeMillis() } ?: 0L
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Repo.init(this)
@@ -236,7 +286,7 @@ class LocService : android.app.Service() {
         if (loop == null) loop = scope.launch {
             while (isActive) {
                 apply()
-                runCatching { Mimamori.cleanup(this@LocService, owner) }
+                runCatching { Mimamori.cleanup(this@LocService) }
                 delay(60_000)
             }
         }
@@ -244,12 +294,18 @@ class LocService : android.app.Service() {
     }
 
     private fun startForeground(w: Boolean) {
+        val mu = manualUntil()
+        val untilTxt = if (mu > 0) java.time.Instant.ofEpochMilli(mu).atZone(java.time.ZoneId.systemDefault()).let { "%d:%02d".format(it.hour, it.minute) } else ""
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel("mimamori", "みまもり（位置の共有）", NotificationManager.IMPORTANCE_LOW))
         val pi = PendingIntent.getActivity(this, 90, Intent(this, MainActivity::class.java).putExtra("tab", "map"), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val n = NotificationCompat.Builder(this, "mimamori").setSmallIcon(R.drawable.ic_stat)
             .setContentTitle(if (w) "みまもり中（1分ごと）" else "みまもり中")
-            .setContentText(if (w) "見守りの予定の時間です。家族に位置を1分ごとに共有しています" else "家族に位置を共有しています（ふだんは30分ごと）")
+            .setContentText(when {
+                w && mu > 0 -> "家族の依頼で、${untilTxt}まで位置を1分ごとに共有しています"
+                w -> "見守りの予定の時間です。家族に位置を1分ごとに共有しています"
+                else -> "家族に位置を共有しています（ふだんは30分ごと）"
+            })
             .setOngoing(true).setSilent(true).setContentIntent(pi).build()
         androidx.core.app.ServiceCompat.startForeground(this, 91, n,
             if (Build.VERSION.SDK_INT >= 29) android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0)
@@ -258,7 +314,7 @@ class LocService : android.app.Service() {
     /** 見守りの時間帯かどうかで、記録の間隔を切り替える */
     @SuppressLint("MissingPermission")
     private fun apply() {
-        val w = Mimamori.inWatch(owner)
+        val w = manualUntil() > 0 || Mimamori.inWatch(owner)
         if (w == watching) return
         watching = w
         runCatching { startForeground(w) }
@@ -267,7 +323,7 @@ class LocService : android.app.Service() {
         else LocationRequest.Builder(Priority.PRIORITY_BALANCED_POWER_ACCURACY, Mimamori.NORMAL_MS).setMinUpdateIntervalMillis(Mimamori.NORMAL_MS / 2).build()
         runCatching { fused.requestLocationUpdates(req, cb, Looper.getMainLooper()) }
             .onFailure { Mimamori.state.value = "位置を取得できません: ${it.message}" }
-        Mimamori.state.value = if (w) "見守り中（1分ごと）" else "ふだん（30分ごと）"
+        Mimamori.state.value = if (w) "見守り中（1分ごと）" + (if (manualUntil() > 0) "・家族の依頼" else "") else "ふだん（30分ごと）"
         if (!w || lastSent == 0L) sendNow("start")
     }
 
@@ -279,7 +335,7 @@ class LocService : android.app.Service() {
                 withTimeoutOrNull(30_000) { fused.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, null).await() }
             }.getOrNull() ?: runCatching { fused.lastLocation.await() }.getOrNull() ?: return@launch
             lastSent = System.currentTimeMillis()
-            Mimamori.send(this@LocService, owner, l.latitude, l.longitude, l.accuracy, maxOf(l.time, System.currentTimeMillis() - 1000), mode)
+            Mimamori.send(this@LocService, owner, l.latitude, l.longitude, l.accuracy, maxOf(l.time, System.currentTimeMillis() - 1000), mode, manualUntil())
         }
     }
 
@@ -289,9 +345,18 @@ class LocService : android.app.Service() {
         val me = owner
         scope.launch {
             val f = Mimamori.fam(this@LocService) ?: return@launch
-            val p = getSharedPreferences("mimamori", MODE_PRIVATE)
+            val p = prefs
             reqReg = f.collection("locreq").document(me).addSnapshotListener { snap, _ ->
-                val at = snap?.getLong("at") ?: return@addSnapshotListener
+                if (snap == null) return@addSnapshotListener
+                // 「今から○時間」: 終わりの時刻が変わったら、すぐ切り替える(0なら止める)
+                if (snap.contains("until")) {
+                    val until = snap.getLong("until") ?: 0L
+                    if (until != p.getLong("watchUntil", -1L)) {
+                        p.edit().putLong("watchUntil", until).apply()
+                        watching = null; apply()
+                    }
+                }
+                val at = snap.getLong("at") ?: return@addSnapshotListener
                 if (at <= p.getLong("reqDone", 0L)) return@addSnapshotListener
                 p.edit().putLong("reqDone", at).apply()
                 if (System.currentTimeMillis() - at > 10 * 60_000L) return@addSnapshotListener

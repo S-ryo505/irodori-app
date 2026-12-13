@@ -161,6 +161,8 @@ data class FamilyPrefs(
     val bentoIcon: String = "🍱",
     val bentoBg: String = "",
     val marks: List<MarkRule> = DEFAULT_MARKS,
+    /** みまもりの記録を残す日数 */
+    val locKeep: Int = 31,
     val updatedAt: Long = 0,
     val deleted: Boolean = false,
 )

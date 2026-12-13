@@ -104,6 +104,9 @@ fun MimamoriScreen(q: Q, focus: MapFocus?, clearFocus: () -> Unit) {
     var msg by remember { mutableStateOf("") }
     var tick by remember { mutableStateOf(0) }
     var center by remember { mutableStateOf<String?>(null) }
+    var watchOpen by remember { mutableStateOf(false) }
+    var hours by remember { mutableStateOf(2) }
+    val pickW = remember { androidx.compose.runtime.mutableStateListOf<String>() }
 
     if (s.fbConfig.isBlank() || s.familyId.isBlank()) {
         Column(Modifier.fillMaxSize().padding(16.dp)) {
@@ -175,6 +178,51 @@ fun MimamoriScreen(q: Q, focus: MapFocus?, clearFocus: () -> Unit) {
                 }
             }
         }
+        // 今から○時間 見守る
+        val now = System.currentTimeMillis()
+        val active = latest.filter { it.until > now && people.any { p -> p.id == it.m } }
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 6.dp).clip(RoundedCornerShape(14.dp)).background(P.tintT).padding(horizontal = 10.dp, vertical = 6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { watchOpen = !watchOpen }) {
+                T(if (active.isEmpty()) "⏱ 今から見守る（1分ごとに位置）" else "⏱ " + active.joinToString("・") { a -> (q.member(a.m)?.name ?: "") + " " + agoClock(a.until) + "まで" } + " 見守り中",
+                    13.sp, P.teal, true, Modifier.weight(1f))
+                T(if (watchOpen) "閉じる" else "ひらく", 12.sp, P.sub, true)
+            }
+            if (watchOpen) {
+                if (people.isEmpty()) T("位置を共有しているスマホがまだありません", 12.sp, P.sub)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 6.dp)) {
+                    people.forEach { m ->
+                        val on = m.id in pickW
+                        val c = hexColor(m.color)
+                        Box(Modifier.clip(CircleShape).background(if (on) c else P.card).border(1.5.dp, c, CircleShape)
+                            .clickable { if (on) pickW.remove(m.id) else pickW += m.id }.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                            T((if (on) "☑ " else "☐ ") + m.name, 13.sp, if (on) onColor(c) else P.ink, true)
+                        }
+                    }
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 6.dp)) {
+                    listOf(1, 2, 3, 4, 6).forEach { h ->
+                        Box(Modifier.clip(CircleShape).background(if (hours == h) P.teal else P.card).clickable { hours = h }.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                            T("${h}時間", 13.sp, if (hours == h) Color.White else P.ink, true)
+                        }
+                    }
+                }
+                Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Btn("今から${hours}時間 見守る", P.teal, Modifier.weight(1f), enabled = pickW.isNotEmpty()) {
+                        val ids = pickW.toList()
+                        scope.launch {
+                            val ok = Mimamori.requestWatch(ctx, ids, hours)
+                            msg = if (ok) "${ids.mapNotNull { q.member(it)?.name }.joinToString("・")}に頼みました。受け取った瞬間から1分ごとに届きます" else "送れませんでした（ネットにつながっているか確認）"
+                            watchOpen = false
+                        }
+                    }
+                    if (active.isNotEmpty()) GhostBtn("止める", small = false) {
+                        val ids = active.map { it.m }
+                        scope.launch { Mimamori.requestWatch(ctx, ids, 0); msg = "見守りを止めました（ふだんの30分ごとに戻ります）" }
+                    }
+                }
+                T("子のスマホがネットにつながっていれば数秒で切り替わります。圏外のときは、つながった時点から始まります。", 11.sp, P.sub, modifier = Modifier.padding(top = 4.dp))
+            }
+        }
         // 地図
         Box(Modifier.fillMaxWidth().weight(1f)) {
             val fitKey = "$date|${focus?.label}|$shownKey|${pins.isNotEmpty() || lines.isNotEmpty()}|$center"
@@ -197,7 +245,7 @@ fun MimamoriScreen(q: Q, focus: MapFocus?, clearFocus: () -> Unit) {
                     .clickable { center = if (center == m.id) null else m.id }.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Avatar(m, 30.dp); Spacer(Modifier.width(8.dp))
                     Column(Modifier.weight(1f)) {
-                        T(m.name + if (l?.mode == "watch") "  📍見守り中" else "", 14.sp, bold = true)
+                        T(m.name + if (l != null && l.until > System.currentTimeMillis()) "  ⏱${agoClock(l.until)}まで見守り中" else if (l?.mode == "watch") "  📍見守り中" else "", 14.sp, bold = true)
                         if (l != null) T("最終 " + agoText(l.at) + "・誤差 約${l.ac.toInt()}m" + (if (l.bat >= 0) "・🔋${l.bat}%" else ""), 12.sp, P.sub)
                         T(if (r.isEmpty()) "${mdShort(date)} のルート: 記録なし" else "${mdShort(date)} のルート: ${r.size}点（${agoClock(r.first().t)}〜${agoClock(r.last().t)}）", 12.sp, P.sub)
                     }
@@ -357,7 +405,7 @@ fun MimamoriSettings(q: Q) {
     }
 
     FoldCard("みまもり（位置の共有）", if (s.locOn && s.locOwner.isNotBlank()) "この端末: ${q.member(s.locOwner)?.name ?: ""}の位置を共有中" else "この端末は共有していません") {
-        T("子どものスマホでオンにすると、そのスマホの位置を家族に共有します。ふだんは30分ごと、「見守り」にチェックした予定の前後1時間は1分ごとに記録します。共有している間は、通知欄に「みまもり中」がずっと出ます（隠れて記録はしません）。記録は31日で消えます。", 12.5.sp, P.sub)
+        T("子どものスマホでオンにすると、そのスマホの位置を家族に共有します。ふだんは30分ごと、「見守り」にチェックした予定の前後1時間と、家族が「今から○時間見守る」を押したときは1分ごとに記録します。共有している間は、通知欄に「みまもり中」がずっと出ます（隠れて記録はしません）。", 12.5.sp, P.sub)
         Spacer(Modifier.height(6.dp))
         T("このスマホはだれの？", 12.sp, P.sub, true)
         MemberChips(q, setOf(s.locOwner), { id -> Repo.setSettings(refreshWidgets = false) { it.copy(locOwner = if (it.locOwner == id) "" else id) }; Mimamori.ensure(ctx) })
@@ -397,6 +445,30 @@ fun MimamoriSettings(q: Q) {
         if (s.locOn && st.isNotBlank()) T("いまの状態: $st", 12.5.sp, P.teal, true)
         if (s.locOn && s.locOwner.isNotBlank()) Mimamori.nextWatch(s.locOwner)?.let { T("次の見守り: " + agoFuture(it), 12.5.sp, P.sub) }
         if (msg.isNotBlank()) T(msg, 12.5.sp, P.rasp, true)
+        Spacer(Modifier.height(6.dp))
+        T("記録を残す期間（家族で共有）", 12.sp, P.sub, true)
+        val keep = Mimamori.keepDays()
+        val scope = rememberCoroutineScope()
+        var armed by remember { mutableStateOf(false) }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(vertical = 4.dp)) {
+            listOf(3, 7, 14, 31).forEach { d ->
+                Box(Modifier.clip(CircleShape).background(if (keep == d) P.teal else P.card2).clickable { Repo.putFamilyPrefs(q.fp.copy(locKeep = d)) }.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                    T("${d}日", 13.sp, if (keep == d) Color.White else P.ink, true)
+                }
+            }
+        }
+        T("それより古いルートは、記録しているスマホが1日1回自動で消します。", 12.sp, P.sub)
+        Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            GhostBtn("古い記録を今すぐ消す", Modifier.weight(1f), small = false) {
+                msg = "消しています…"
+                scope.launch { val n = Mimamori.cleanup(ctx, force = true); msg = if (n < 0) "消せませんでした（ネットとルールを確認）" else "${keep}日より古い記録を${n}件消しました" }
+            }
+            Btn(if (armed) "もう一度で全部消す" else "全部消す", P.tintR, Modifier.weight(1f)) {
+                if (!armed) { armed = true; return@Btn }
+                armed = false; msg = "消しています…"
+                scope.launch { val n = Mimamori.deleteAll(ctx); msg = if (n < 0) "消せませんでした（ネットとルールを確認）" else "家族全員の位置の記録を${n}件消しました" }
+            }
+        }
         Spacer(Modifier.height(6.dp))
         T("※ Firestoreのルールを下の内容に貼り替えて「公開」してください（位置のデータを置く場所を追加しています）。家族のだれか1人のパソコンで1回でOK。", 12.sp, P.sub)
         T(RULES, 11.sp, P.ink, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp).clip(RoundedCornerShape(10.dp)).background(P.card2).clickable {
